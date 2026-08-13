@@ -126,7 +126,7 @@
 
     {:des "J+K and D+F together send Escape" :rules [
       [[:j :k] :escape]
-      [[:d :f] :escape]
+      [[:d :f] :escape nil {:params {:sim 20}}]
     ]}
 
     {:des "fancy text insertion" :rules [

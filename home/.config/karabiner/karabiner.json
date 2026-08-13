@@ -1,4 +1,7 @@
 {
+  "global" : {
+    "enable_cgeventtap_fallback" : true
+  },
   "profiles" : [ {
     "complex_modifications" : {
       "parameters" : {
@@ -736,6 +739,9 @@
           } ],
           "type" : "basic"
         }, {
+          "parameters" : {
+            "basic.simultaneous_threshold_milliseconds" : 20
+          },
           "from" : {
             "simultaneous" : [ {
               "key_code" : "d"
