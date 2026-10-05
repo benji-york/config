@@ -2,8 +2,9 @@ set nocompatible
 
 " Disable some "sensible" defaults that I don't like.
 let g:polyglot_disabled = ['sensible']
-" Don't use vim-polyglot's file type detection
-let g:polyglot_disabled = ['ftdetect']
+" Use Vim's built-in Zig support; Polyglot's copy predates Zig 0.16.
+" Don't use vim-polyglot's file type detection.
+let g:polyglot_disabled = ['ftdetect', 'zig']
 
 " Plugins using vim-plug (https://github.com/junegunn/vim-plug)
 call plug#begin()
@@ -16,6 +17,11 @@ Plug 'neoclide/coc.nvim', {'branch': 'release'}
 "let g:coc_global_extensions = ['coc-tsserver', 'coc-pyright']
 "let g:coc_global_extensions = ['coc-pyright']
 let g:coc_global_extensions = []
+
+" CoC also needs Node when MacVim starts without a shell PATH.
+if !executable('node') && executable('/opt/homebrew/opt/node@24/bin/node')
+    let g:coc_node_path = '/opt/homebrew/opt/node@24/bin/node'
+endif
 
 "Plug 'chrisbra/matchit'
 Plug 'gpanders/vim-medieval'
@@ -204,6 +210,7 @@ augroup filetype
         au! BufNewFile,BufRead *.ex setlocal filetype=elixir
         au! BufNewFile,BufRead *.ts setlocal filetype=typescript
         au! BufNewFile,BufRead Dockerfile* setlocal filetype=dockerfile
+        au! BufNewFile,BufRead *.zig,*.zon setlocal filetype=zig
 augroup END
 
 "au CursorMoved,CursorMovedI *.txt py set_local_doctest_indent()

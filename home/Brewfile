@@ -51,3 +51,26 @@ cask "whatcable"
 brew "pipx"
 brew "uv"
 brew "tree"
+
+# Additional installed tools (reconciled October 2026)
+tap "darrylmorley/whatcable"
+tap "osx-cross/arm", trusted: true
+brew "arm-none-eabi-gcc"
+brew "clang-format"
+brew "cloc"
+brew "cmake"
+brew "dosbox-staging"
+brew "ffmpeg"
+brew "ghostscript"
+brew "mtools"
+brew "node@24", link: true
+brew "picotool"
+brew "ripgrep"
+brew "sevenzip"
+brew "zls"
+brew "osx-cross/arm/arm-gcc-bin@14", trusted: true
+cask "crossover"
+cask "gcc-arm-embedded"
+cask "mouseless"
+cask "whisky"
+npm "corepack"

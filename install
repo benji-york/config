@@ -3,11 +3,12 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./install [--dry-run] [--apply] [--home PATH] [--backup-dir PATH]
+Usage: ./install [--dry-run | --apply | --check] [--home PATH] [--backup-dir PATH]
 
 Options:
   --dry-run          Show what would change. This is the default.
   --apply            Create symlinks, backing up existing paths first.
+  --check            Check that managed files resolve to this checkout.
   --home PATH        Install into PATH instead of $HOME.
   --backup-dir PATH  Move replaced paths here when using --apply.
   -h, --help         Show this help.
@@ -17,16 +18,25 @@ EOF
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 target_home="${HOME}"
 apply=0
+check=0
+problems=0
 backup_dir=""
 
 while (($#)); do
   case "$1" in
     --dry-run)
       apply=0
+      check=0
       shift
       ;;
     --apply)
       apply=1
+      check=0
+      shift
+      ;;
+    --check)
+      apply=0
+      check=1
       shift
       ;;
     --home)
@@ -49,9 +59,13 @@ while (($#)); do
   esac
 done
 
+# Absolute paths keep symlink targets and backups independent of the caller's cwd.
+[[ "${target_home}" = /* ]] || target_home="${PWD}/${target_home}"
+target_home="${target_home%/}"
 if [[ -z "${backup_dir}" ]]; then
-  backup_dir="${target_home}/.config-backups/$(date +%Y%m%d-%H%M%S)"
+  backup_dir="${target_home}/.config-backups/$(date +%Y%m%d-%H%M%S)-$$"
 fi
+[[ "${backup_dir}" = /* ]] || backup_dir="${PWD}/${backup_dir}"
 
 run() {
   if ((apply)); then
@@ -79,49 +93,85 @@ describe_existing() {
 
 backup_existing() {
   local path="$1"
-  local name
+  local relative="$2"
+  local backup="${backup_dir}/${relative}"
 
-  name="$(basename -- "${path}")"
-  run mkdir -p "${backup_dir}"
-  run mv -- "${path}" "${backup_dir}/${name}"
+  if [[ -e "${backup}" || -L "${backup}" ]]; then
+    printf 'Refusing to overwrite backup: %s\n' "${backup}" >&2
+    exit 1
+  fi
+  run mkdir -p "$(dirname -- "${backup}")"
+  run mv -- "${path}" "${backup}"
 }
 
 link_one() {
   local source="$1"
   local dest="$2"
+  local relative="$3"
   local existing
 
-  if [[ -L "${dest}" && "$(readlink "${dest}")" == "${source}" ]]; then
-    printf 'ok: %s already links to %s\n' "${dest}" "${source}"
+  if [[ ! -f "${source}" ]]; then
+    printf 'Missing or unsupported managed file: %s\n' "${source}" >&2
+    exit 1
+  fi
+
+  # Also handles existing directory symlinks and relative file symlinks.
+  # Without this check, installing through a directory linked to the checkout
+  # could move a source file away and replace it with a self-referential link.
+  if [[ "${dest}" -ef "${source}" ]]; then
+    printf 'ok: %s resolves to this checkout\n' "${dest}"
+    return
+  fi
+
+  if ((check)); then
+    if [[ -f "${dest}" ]] && cmp -s -- "${source}" "${dest}"; then
+      printf 'unlinked: %s (same content, separate copy)\n' "${dest}"
+    elif [[ -e "${dest}" || -L "${dest}" ]]; then
+      printf 'different: %s (%s)\n' "${dest}" "$(describe_existing "${dest}")"
+    else
+      printf 'missing: %s\n' "${dest}"
+    fi
+    problems=$((problems + 1))
     return
   fi
 
   if [[ -e "${dest}" || -L "${dest}" ]]; then
     existing="$(describe_existing "${dest}")"
     printf 'backup: %s (%s)\n' "${dest}" "${existing}"
-    backup_existing "${dest}"
+    backup_existing "${dest}" "${relative}"
   fi
 
+  run mkdir -p "$(dirname -- "${dest}")"
   run ln -s -- "${source}" "${dest}"
 }
 
-if [[ ! -d "${script_dir}/home" ]]; then
+if [[ ! -d "${script_dir}/home" ]] || ! git -C "${script_dir}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo "install must be run from a complete config checkout" >&2
   exit 1
 fi
 
 printf 'repo: %s\n' "${script_dir}"
 printf 'home: %s\n' "${target_home}"
-if ((apply)); then
+if ((check)); then
+  printf 'mode: check\n'
+elif ((apply)); then
   printf 'backup dir: %s\n' "${backup_dir}"
 else
   printf 'mode: dry run\n'
 fi
 
-link_one "${script_dir}/home/.config" "${target_home}/.config"
-
+# Link only versioned files. Existing directory containers (including Dropbox
+# symlinks) stay in place, preserving credentials, plugins and generated state.
+# Git metadata files in those containers belong to their original repositories.
 while IFS= read -r -d '' item; do
-  name="$(basename -- "${item}")"
-  [[ "${name}" == ".config" ]] && continue
-  link_one "${item}" "${target_home}/${name}"
-done < <(find "${script_dir}/home" -mindepth 1 -maxdepth 1 -print0)
+  relative="${item#home/}"
+  case "${relative}" in
+    */.gitignore|*/README.txt) continue ;;
+  esac
+  link_one "${script_dir}/${item}" "${target_home}/${relative}" "${relative}"
+done < <(git -C "${script_dir}" ls-files -z -- home/)
+
+if ((check && problems)); then
+  printf '%s managed paths need reconciliation.\n' "${problems}"
+  exit 1
+fi

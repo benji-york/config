@@ -13,5 +13,25 @@
   "typescript.inlayHints.propertyDeclarationTypes.enabled": true,
   "typescript.inlayHints.variableTypes.enabled": true,
   "pyright.testing.provider": "pytest",
-  "pyright.inlayHints.parameterTypes": false
+  "pyright.inlayHints.parameterTypes": false,
+  "languageserver": {
+    "zls": {
+      "command": "/opt/homebrew/bin/zls",
+      "filetypes": [
+        "zig",
+        "zon"
+      ],
+      "rootPatterns": [
+        "build.zig",
+        "build.zig.zon",
+        ".git"
+      ],
+      "settings": {
+        "zls.zig_exe_path": "/opt/homebrew/bin/zig"
+      }
+    }
+  },
+  "[zig]": {
+    "semanticTokens.enable": true
+  }
 }
