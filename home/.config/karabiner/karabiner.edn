@@ -88,8 +88,9 @@
     ]}
 
     {:des "Switching apps with Contexts" :rules [ :!vm ; Do not apply this rule to VMs.
-      [:!O#Rtab :!TOCtab]
-      [:!E#Rtab :!TOCtab]
+      ; Send a complete Tab tap so releasing Option first commits the switch.
+      [:!O#Rtab {:key :!TOCtab :repeat false}]
+      [:!E#Rtab {:key :!TOCtab :repeat false}]
     ]}
 
 ;    {:des "Various ways to generate Option-Space to open Ueli." :rules [ :!vm
