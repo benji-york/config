@@ -7,6 +7,12 @@ Personal dotfiles and config files imported from the old Dropbox-backed setup in
 - `home/` mirrors the paths of managed files under `$HOME`.
 - `install` links individual tracked files into that layout. Existing directories
   and directory symlinks remain in place, preserving private files and app state.
+- Karabiner's `~/.config/karabiner/karabiner.json` is an intentional regular copy.
+  Its background service cannot read the checkout in Documents, and Karabiner
+  does not reliably reload a configuration linked at the file level. The
+  installer preserves working directory links (including the existing Dropbox
+  `.config` link), but refuses to put the copy inside this checkout or the
+  user's Documents, Desktop, or Downloads directories.
 - Nested `.gitignore` and `README.txt` files describe the repository and are not
   installed. `home/.gitignore` is the actual global Git ignore file.
 
@@ -35,11 +41,18 @@ Check for drift later:
 git status --short --branch
 ```
 
-`--check` exits nonzero for missing files, different content, or separate copies
-that could drift. Some apps replace files when saving, so rerun this check after
+`--check` accepts a matching regular copy of Karabiner JSON and rejects a symlink
+for that file. It exits nonzero for missing files, different content, or other
+separate copies that could drift. Some apps replace files when saving, so rerun this check after
 changing settings. Review and import any desired local edits before applying
 links again. The installer uses Git's tracked-file list; stage new configuration
 files before installing them. Untracked files are never installed.
+
+After changing Karabiner through its settings or Goku, review and copy the live
+JSON back into `home/.config/karabiner/karabiner.json` before applying the
+installer again. Repository changes are copied to the live JSON by `--apply`.
+This avoids granting broader file access to Karabiner. See the
+[Karabiner configuration-location documentation](https://karabiner-elements.pqrs.org/docs/manual/misc/configuration-file-path/).
 
 The existing Dropbox directory containers can remain in use for credentials,
 plugins, and generated state, while managed files point to this checkout. Keep

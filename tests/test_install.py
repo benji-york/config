@@ -101,6 +101,74 @@ class InstallTests(unittest.TestCase):
         self.assertEqual((self.home / ".vimrc").read_text(), "existing settings")
         self.assertEqual((self.backup / ".vimrc").read_text(), "previous backup")
 
+    def add_karabiner_config(self):
+        relative = ".config/karabiner/karabiner.json"
+        source = self.repo / "home" / relative
+        source.parent.mkdir(parents=True)
+        source.write_text('{"profiles": []}\n')
+        subprocess.run(["git", "-C", str(self.repo), "add", "home/" + relative], check=True)
+        return source, self.home / relative
+
+    def test_karabiner_link_is_replaced_with_local_copy(self):
+        source, dest = self.add_karabiner_config()
+        dest.parent.mkdir(parents=True)
+        dest.symlink_to(source)
+        result = self.run_install("--check", expected=1)
+        self.assertIn("expected a matching local Karabiner copy", result.stdout)
+        self.run_install("--dry-run")
+        self.assertTrue(dest.is_symlink())
+        self.assertFalse(self.backup.exists())
+        self.run_install()
+        self.assertFalse(dest.is_symlink())
+        self.assertEqual(dest.read_bytes(), source.read_bytes())
+        self.assertEqual(os.readlink(self.backup / ".config/karabiner/karabiner.json"), str(source))
+        self.run_install()
+        self.run_install("--check")
+        source.write_text('{"profiles": ["updated in repo"]}\n')
+        self.assertEqual(dest.read_text(), '{"profiles": []}\n')
+        self.run_install("--check", expected=1)
+
+    def test_karabiner_local_edits_are_detected_and_backed_up(self):
+        source, dest = self.add_karabiner_config()
+        self.run_install()
+        dest.write_text('{"profiles": ["local edit"]}\n')
+        self.run_install("--check", expected=1)
+        self.run_install()
+        self.assertEqual((self.backup / ".config/karabiner/karabiner.json").read_text(),
+                         '{"profiles": ["local edit"]}\n')
+        self.assertEqual(dest.read_bytes(), source.read_bytes())
+
+    def test_karabiner_refuses_directory_link_to_checkout(self):
+        source, dest = self.add_karabiner_config()
+        (self.home / ".config").mkdir()
+        dest.parent.symlink_to(source.parent, target_is_directory=True)
+        result = self.run_install(expected=1)
+        self.assertIn("must be outside the checkout", result.stderr)
+        self.assertFalse(source.is_symlink())
+        self.assertEqual(source.read_text(), '{"profiles": []}\n')
+        self.assertFalse(self.backup.exists())
+
+    def test_karabiner_preserves_accessible_config_directory_link(self):
+        source, dest = self.add_karabiner_config()
+        external = self.home / "Dropbox/config"
+        external.mkdir(parents=True)
+        (self.home / ".config").symlink_to(external, target_is_directory=True)
+        self.run_install()
+        self.assertTrue((self.home / ".config").is_symlink())
+        self.assertFalse(dest.is_symlink())
+        self.assertEqual(dest.read_bytes(), source.read_bytes())
+        self.run_install("--check")
+
+    def test_karabiner_refuses_directory_link_to_documents(self):
+        source, dest = self.add_karabiner_config()
+        external = self.home / "Documents/config"
+        external.mkdir(parents=True)
+        (self.home / ".config").symlink_to(external, target_is_directory=True)
+        result = self.run_install(expected=1)
+        self.assertIn("protected directory", result.stderr)
+        self.assertFalse(dest.exists())
+        self.assertEqual(source.read_text(), '{"profiles": []}\n')
+
 
 if __name__ == "__main__":
     unittest.main()

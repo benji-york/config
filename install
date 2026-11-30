@@ -7,8 +7,8 @@ Usage: ./install [--dry-run | --apply | --check] [--home PATH] [--backup-dir PAT
 
 Options:
   --dry-run          Show what would change. This is the default.
-  --apply            Create symlinks, backing up existing paths first.
-  --check            Check that managed files resolve to this checkout.
+  --apply            Install managed files, backing up existing paths first.
+  --check            Check managed links and the local Karabiner JSON copy.
   --home PATH        Install into PATH instead of $HOME.
   --backup-dir PATH  Move replaced paths here when using --apply.
   -h, --help         Show this help.
@@ -145,6 +145,66 @@ link_one() {
   run ln -s -- "${source}" "${dest}"
 }
 
+copy_karabiner_json() {
+  local source="$1"
+  local dest="$2"
+  local relative="$3"
+  local config_root="${target_home}/.config"
+  local config_dir
+  local source_dir
+  local physical_home="${target_home}"
+
+  if [[ ! -f "${source}" ]]; then
+    printf 'Missing or unsupported managed file: %s\n' "${source}" >&2
+    exit 1
+  fi
+
+  # Karabiner's privileged service cannot read our Documents checkout. A file
+  # symlink also prevents reliable config reloads. Keep its JSON local, without
+  # replacing existing directory containers or changing privacy permissions.
+  # Existing directory links into accessible locations such as Dropbox are fine.
+  if [[ -d "${config_root}" ]]; then
+    config_root="$(cd -- "${config_root}" && pwd -P)"
+  fi
+  config_dir="${config_root}/karabiner"
+  if [[ -d "${config_dir}" ]]; then
+    config_dir="$(cd -- "${config_dir}" && pwd -P)"
+  fi
+  source_dir="$(cd -- "$(dirname -- "${source}")" && pwd -P)"
+  if [[ -d "${target_home}" ]]; then
+    physical_home="$(cd -- "${target_home}" && pwd -P)"
+  fi
+  if [[ "${config_dir}" = "${source_dir}" ]]; then
+    printf 'Karabiner copy must be outside the checkout: %s\n' "${dest}" >&2
+    exit 1
+  fi
+  case "${config_dir}/" in
+    "${physical_home}/Documents/"*|"${physical_home}/Desktop/"*|"${physical_home}/Downloads/"*)
+      printf 'Karabiner copy is in a protected directory: %s\n' "${config_dir}" >&2
+      exit 1
+      ;;
+  esac
+
+  if [[ ! -L "${dest}" && -f "${dest}" ]] && cmp -s -- "${source}" "${dest}"; then
+    printf 'ok: %s is a matching local Karabiner copy\n' "${dest}"
+    return
+  fi
+
+  if ((check)); then
+    printf 'different: %s (%s; expected a matching local Karabiner copy)\n' "${dest}" "$(describe_existing "${dest}")"
+    problems=$((problems + 1))
+    return
+  fi
+
+  if [[ -e "${dest}" || -L "${dest}" ]]; then
+    printf 'backup: %s (%s)\n' "${dest}" "$(describe_existing "${dest}")"
+    backup_existing "${dest}" "${relative}"
+  fi
+
+  run mkdir -p "$(dirname -- "${dest}")"
+  run cp -- "${source}" "${dest}"
+}
+
 if [[ ! -d "${script_dir}/home" ]] || ! git -C "${script_dir}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo "install must be run from a complete config checkout" >&2
   exit 1
@@ -167,6 +227,10 @@ while IFS= read -r -d '' item; do
   relative="${item#home/}"
   case "${relative}" in
     */.gitignore|*/README.txt) continue ;;
+    .config/karabiner/karabiner.json)
+      copy_karabiner_json "${script_dir}/${item}" "${target_home}/${relative}" "${relative}"
+      continue
+      ;;
   esac
   link_one "${script_dir}/${item}" "${target_home}/${relative}" "${relative}"
 done < <(git -C "${script_dir}" ls-files -z -- home/)
