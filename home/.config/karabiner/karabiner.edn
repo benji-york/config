@@ -53,6 +53,7 @@
     {:des "Kitty overrides" :rules [:kitty
       [:##left_command :left_control] ; Command becomes Control
       [:!Tv :!Cv] ; re-translate control-V as command-V (to paste correctly in Claude)
+      [:!TOo :!COo] ; preserve the Show Apps shortcut after Command becomes Control
       ; I don't think I need this any more --> [:##caps_lock :left_control]
     ]}
 
