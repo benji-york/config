@@ -5,6 +5,8 @@ Personal dotfiles and config files imported from the old Dropbox-backed setup in
 ## Layout
 
 - `home/` mirrors the paths of managed files under `$HOME`.
+- [`macos/`](macos/README.md) stores portable keyboard and UI preferences
+  for separate application; the dotfile installer does not apply them.
 - `install` links individual tracked files into that layout. Existing directories
   and directory symlinks remain in place, preserving private files and app state.
 - Karabiner's `~/.config/karabiner/karabiner.json` is an intentional regular copy.
