@@ -261,7 +261,7 @@ if ((receiver)); then
   printf 'Universal Control receiver: global.enable_cgeventtap_fallback = false\n'
   receiver_json="$(mktemp "${TMPDIR:-/tmp}/karabiner-receiver.XXXXXXXX")"
   trap 'rm -f -- "${receiver_json}"' EXIT
-  python3 - "${source_json}" >"${receiver_json}" <<'PY'
+  python3 -I -B -S - "${source_json}" >"${receiver_json}" <<'PY'
 import json
 from pathlib import Path
 import re
