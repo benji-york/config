@@ -4,6 +4,7 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage: ./install [--dry-run | --apply | --check] [--home PATH] [--backup-dir PATH]
+                 [--karabiner-only] [--universal-control-receiver]
 
 Options:
   --dry-run          Show what would change. This is the default.
@@ -11,6 +12,9 @@ Options:
   --check            Check managed links and the local Karabiner JSON copy.
   --home PATH        Install into PATH instead of $HOME.
   --backup-dir PATH  Move replaced paths here when using --apply.
+  --karabiner-only   Manage only the local Karabiner JSON copy.
+  --universal-control-receiver
+                     Disable CGEventTap fallback in that copy (requires Python 3).
   -h, --help         Show this help.
 EOF
 }
@@ -19,6 +23,9 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 target_home="${HOME}"
 apply=0
 check=0
+karabiner_only=0
+receiver=0
+receiver_json=""
 problems=0
 backup_dir=""
 
@@ -37,6 +44,14 @@ while (($#)); do
     --check)
       apply=0
       check=1
+      shift
+      ;;
+    --karabiner-only)
+      karabiner_only=1
+      shift
+      ;;
+    --universal-control-receiver)
+      receiver=1
       shift
       ;;
     --home)
@@ -185,7 +200,9 @@ copy_karabiner_json() {
       ;;
   esac
 
-  if [[ ! -L "${dest}" && -f "${dest}" ]] && cmp -s -- "${source}" "${dest}"; then
+  # Check the real checkout path above even when comparing against a generated copy.
+  local expected="${receiver_json:-${source}}"
+  if [[ ! -L "${dest}" && -f "${dest}" ]] && cmp -s -- "${expected}" "${dest}"; then
     printf 'ok: %s is a matching local Karabiner copy\n' "${dest}"
     return
   fi
@@ -202,7 +219,11 @@ copy_karabiner_json() {
   fi
 
   run mkdir -p "$(dirname -- "${dest}")"
-  run cp -- "${source}" "${dest}"
+  if ((receiver && !apply)); then
+    printf 'would copy: %s -> %s (receiver)\n' "${source}" "${dest}"
+  else
+    run cp -- "${expected}" "${dest}"
+  fi
 }
 
 if [[ ! -d "${script_dir}/home" ]] || ! git -C "${script_dir}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -220,6 +241,61 @@ else
   printf 'mode: dry run\n'
 fi
 
+karabiner_path=home/.config/karabiner/karabiner.json
+managed_path=home/
+if ((karabiner_only)); then
+  managed_path="${karabiner_path}"
+fi
+
+# Validate opt-in input before moving any destination, even in a full install.
+if ((karabiner_only || receiver)); then
+  source_json="${script_dir}/${karabiner_path}"
+  if [[ ! -f "${source_json}" || -L "${source_json}" ]] ||
+     ! git -C "${script_dir}" ls-files --error-unmatch -- "${karabiner_path}" >/dev/null; then
+    echo "Expected a tracked, regular Karabiner JSON file" >&2
+    exit 1
+  fi
+fi
+
+if ((receiver)); then
+  printf 'Universal Control receiver: global.enable_cgeventtap_fallback = false\n'
+  receiver_json="$(mktemp "${TMPDIR:-/tmp}/karabiner-receiver.XXXXXXXX")"
+  trap 'rm -f -- "${receiver_json}"' EXIT
+  python3 - "${source_json}" >"${receiver_json}" <<'PY'
+import json
+from pathlib import Path
+import re
+import sys
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return obj
+
+
+def reject_constant(_):
+    raise ValueError("invalid JSON number")
+
+
+try:
+    raw = Path(sys.argv[1]).read_bytes().decode("utf-8")
+    config = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+    key = "enable_cgeventtap_fallback"
+    if type(config["global"][key]) is not bool:
+        raise ValueError("expected a boolean")
+    config["global"][key] = False
+    # Preserve whitespace and line endings. Reject ambiguous or misplaced matches.
+    output, count = re.subn(r'("enable_cgeventtap_fallback"\s*:\s*)(?:true|false)', r'\1false', raw)
+    if count != 1 or json.loads(output) != config:
+        raise ValueError("cannot safely isolate the global setting")
+except (KeyError, TypeError, ValueError) as error:
+    sys.exit(f"Invalid Karabiner receiver configuration: {error}")
+sys.stdout.buffer.write(output.encode("utf-8"))
+PY
+fi
+
 # Link only versioned files. Existing directory containers (including Dropbox
 # symlinks) stay in place, preserving credentials, plugins and generated state.
 # Git metadata files in those containers belong to their original repositories.
@@ -233,7 +309,7 @@ while IFS= read -r -d '' item; do
       ;;
   esac
   link_one "${script_dir}/${item}" "${target_home}/${relative}" "${relative}"
-done < <(git -C "${script_dir}" ls-files -z -- home/)
+done < <(git -C "${script_dir}" ls-files -z -- "${managed_path}")
 
 if ((check && problems)); then
   printf '%s managed paths need reconciliation.\n' "${problems}"

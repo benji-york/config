@@ -1,4 +1,5 @@
 """Exercise installation against disposable homes, never the real dotfiles."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -26,9 +27,9 @@ class InstallTests(unittest.TestCase):
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
         subprocess.run(["git", "-C", str(self.repo), "add", "-f", "home"], check=True)
 
-    def run_install(self, mode="--apply", expected=0):
+    def run_install(self, mode="--apply", *options, expected=0):
         result = subprocess.run(
-            ["bash", str(self.repo / "install"), mode, "--home", str(self.home),
+            ["bash", str(self.repo / "install"), mode, *options, "--home", str(self.home),
              "--backup-dir", str(self.backup)], capture_output=True, text=True)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
@@ -168,6 +169,80 @@ class InstallTests(unittest.TestCase):
         self.assertIn("protected directory", result.stderr)
         self.assertFalse(dest.exists())
         self.assertEqual(source.read_text(), '{"profiles": []}\n')
+
+    def test_receiver_only_preview_apply_check_and_revert(self):
+        source, dest = self.add_karabiner_config()
+        original = (b'{\r\n  "global" : { "enable_cgeventtap_fallback" : true, "other":true },'
+                    b'\r\n  "profiles" : [ { "selected":true } ]\r\n}')
+        source.write_bytes(original)
+        expected = original.replace(b' : true,', b' : false,')
+        flags = ("--karabiner-only", "--universal-control-receiver")
+        other = self.home / ".vimrc"
+        other.write_text("mine")
+        self.run_install("--apply", "--karabiner-only")
+        self.assertEqual(dest.read_bytes(), original)
+        preview = self.run_install("--dry-run", *flags)
+        self.assertIn("enable_cgeventtap_fallback = false", preview.stdout)
+        self.run_install("--check", *flags, expected=1)
+        self.assertEqual(dest.read_bytes(), original)
+        self.assertFalse(self.backup.exists())
+
+        self.run_install("--apply", *flags)
+        self.assertFalse(dest.is_symlink())
+        self.assertEqual(dest.read_bytes(), expected)
+        self.assertEqual((self.backup / dest.relative_to(self.home)).read_bytes(), original)
+        self.run_install("--apply", *flags)
+        self.run_install("--check", *flags)
+        self.run_install("--check", "--karabiner-only", expected=1)
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(other.read_text(), "mine")
+        self.assertFalse((self.home / ".config/tool").exists())
+
+        self.backup = self.root / "revert"
+        self.run_install("--karabiner-only", "--apply")
+        self.run_install("--check", "--karabiner-only")
+        self.assertEqual(dest.read_bytes(), original)
+        self.assertEqual((self.backup / dest.relative_to(self.home)).read_bytes(), expected)
+
+    def test_full_receiver_install_tracks_source_and_preserves_protections(self):
+        source, dest = self.add_karabiner_config()
+        receiver = "--universal-control-receiver"
+        config = {"global": {"enable_cgeventtap_fallback": True}, "profiles": []}
+        source.write_text(json.dumps(config))
+        (self.home / ".config").mkdir()
+        dest.parent.symlink_to(source.parent, target_is_directory=True)
+        result = self.run_install("--apply", receiver, expected=1)
+        self.assertIn("outside the checkout", result.stderr)
+        self.assertEqual(json.loads(source.read_bytes()), config)
+        dest.parent.unlink()
+        dest.parent.mkdir()
+        dest.symlink_to(source)
+        self.run_install("--apply", receiver)
+        self.assertFalse(dest.is_symlink())
+        self.assertTrue((self.home / ".vimrc").is_symlink())
+        self.run_install("--check", receiver)
+        config["profiles"].append({"name": "new"})
+        source.write_text(json.dumps(config))
+        self.run_install("--check", receiver, expected=1)
+        self.run_install("--apply", receiver, expected=1)  # Existing backup is protected.
+        self.assertEqual(json.loads(dest.read_bytes())["profiles"], [])
+
+    def test_receiver_rejects_invalid_input_before_touching_home(self):
+        receiver = "--universal-control-receiver"
+        self.run_install("--apply", "--karabiner-only", receiver, expected=1)
+        source, dest = self.add_karabiner_config()
+        dest.parent.mkdir(parents=True)
+        dest.write_text("keep me")
+        for invalid in ['{', '{}', '{"global":null}', '{"global":{"enable_cgeventtap_fallback":1}}',
+                        '{"global":{"enable_cgeventtap_fallback":true},"global":{}}',
+                        '{"profiles":[{"enable_cgeventtap_fallback":true}]}']:
+            source.write_text(invalid)
+            for mode in ("--apply", "--check", "--dry-run"):
+                with self.subTest(mode=mode, invalid=invalid):
+                    self.run_install(mode, receiver, expected=1)
+                    self.assertEqual(dest.read_text(), "keep me")
+                    self.assertFalse(self.backup.exists())
+                    self.assertFalse((self.home / ".vimrc").exists())
 
 
 if __name__ == "__main__":

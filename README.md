@@ -50,9 +50,10 @@ changing settings. Review and import any desired local edits before applying
 links again. The installer uses Git's tracked-file list; stage new configuration
 files before installing them. Untracked files are never installed.
 
-After changing Karabiner through its settings or Goku, review and copy the live
-JSON back into `home/.config/karabiner/karabiner.json` before applying the
-installer again. Repository changes are copied to the live JSON by `--apply`.
+After changing Karabiner through its settings or Goku, review the live JSON
+and merge shared edits into `home/.config/karabiner/karabiner.json` before
+applying the installer again. Leave any receiver override out of that file.
+Repository changes are copied to the live JSON by `--apply`.
 This avoids granting broader file access to Karabiner. See the
 [Karabiner configuration-location documentation](https://karabiner-elements.pqrs.org/docs/manual/misc/configuration-file-path/).
 
@@ -66,6 +67,27 @@ Run installer regression checks with:
 python3 -m unittest discover -s tests
 shellcheck install
 ```
+
+### Universal Control receiver
+
+If typing on a receiving Mac sends focus back after one keystroke, disable
+Karabiner's CGEventTap fallback on that Mac. These commands manage only
+the local Karabiner JSON and leave all other dotfiles alone.
+
+```sh
+./install --karabiner-only --universal-control-receiver --dry-run
+./install --karabiner-only --universal-control-receiver --apply
+./install --karabiner-only --universal-control-receiver --check
+```
+
+The receiver flag uses Python 3 to set only `global.enable_cgeventtap_fallback`
+to `false` in a copy of the tracked JSON. Keep the flag on future installs
+and checks on the receiver, including full runs without `--karabiner-only`.
+If you regenerate the JSON with Goku, reapply the receiver setting. Never
+copy the receiver's `false` value back into the shared configuration.
+
+To revert to the shared setting, run `./install --karabiner-only --apply`
+and then `./install --karabiner-only --check`. Changes use the usual backups.
 
 ## Reconciliation, October 2026
 
