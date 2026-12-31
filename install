@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage: ./install [--dry-run | --apply | --check] [--home PATH] [--backup-dir PATH]
-                 [--karabiner-only] [--universal-control-receiver]
+                 [--karabiner-only] [--universal-control-receiver] [--direct-show-apps]
 
 Options:
   --dry-run          Show what would change. This is the default.
@@ -15,6 +15,7 @@ Options:
   --karabiner-only   Manage only the local Karabiner JSON copy.
   --universal-control-receiver
                      Disable CGEventTap fallback in that copy (requires Python 3).
+  --direct-show-apps Open Show Apps directly on the built-in keyboard (requires Python 3).
   -h, --help         Show this help.
 EOF
 }
@@ -25,7 +26,8 @@ apply=0
 check=0
 karabiner_only=0
 receiver=0
-receiver_json=""
+direct_show_apps=0
+generated_json=""
 problems=0
 backup_dir=""
 
@@ -52,6 +54,10 @@ while (($#)); do
       ;;
     --universal-control-receiver)
       receiver=1
+      shift
+      ;;
+    --direct-show-apps)
+      direct_show_apps=1
       shift
       ;;
     --home)
@@ -201,7 +207,7 @@ copy_karabiner_json() {
   esac
 
   # Check the real checkout path above even when comparing against a generated copy.
-  local expected="${receiver_json:-${source}}"
+  local expected="${generated_json:-${source}}"
   if [[ ! -L "${dest}" && -f "${dest}" ]] && cmp -s -- "${expected}" "${dest}"; then
     printf 'ok: %s is a matching local Karabiner copy\n' "${dest}"
     return
@@ -219,8 +225,8 @@ copy_karabiner_json() {
   fi
 
   run mkdir -p "$(dirname -- "${dest}")"
-  if ((receiver && !apply)); then
-    printf 'would copy: %s -> %s (receiver)\n' "${source}" "${dest}"
+  if [[ -n "${generated_json}" ]] && ((!apply)); then
+    printf 'would copy: %s -> %s (%s)\n' "${source}" "${dest}" "${variant}"
   else
     run cp -- "${expected}" "${dest}"
   fi
@@ -248,7 +254,7 @@ if ((karabiner_only)); then
 fi
 
 # Validate opt-in input before moving any destination, even in a full install.
-if ((karabiner_only || receiver)); then
+if ((karabiner_only || receiver || direct_show_apps)); then
   source_json="${script_dir}/${karabiner_path}"
   if [[ ! -f "${source_json}" || -L "${source_json}" ]] ||
      ! git -C "${script_dir}" ls-files --error-unmatch -- "${karabiner_path}" >/dev/null; then
@@ -257,11 +263,27 @@ if ((karabiner_only || receiver)); then
   fi
 fi
 
-if ((receiver)); then
-  printf 'Universal Control receiver: global.enable_cgeventtap_fallback = false\n'
-  receiver_json="$(mktemp "${TMPDIR:-/tmp}/karabiner-receiver.XXXXXXXX")"
-  trap 'rm -f -- "${receiver_json}"' EXIT
-  python3 -I -B -S - "${source_json}" >"${receiver_json}" <<'PY'
+if ((receiver || direct_show_apps)); then
+  variant=""
+  rule_json=""
+  if ((receiver)); then
+    printf 'Universal Control receiver: global.enable_cgeventtap_fallback = false\n'
+    variant="receiver"
+  fi
+  if ((direct_show_apps)); then
+    rule_path=macos/show-apps.json
+    rule_json="${script_dir}/${rule_path}"
+    if [[ ! -f "${rule_json}" || -L "${rule_json}" ]] ||
+       ! git -C "${script_dir}" ls-files --error-unmatch -- "${rule_path}" >/dev/null; then
+      echo "Expected a tracked, regular Show Apps rule" >&2
+      exit 1
+    fi
+    printf 'Show Apps: direct launcher on the built-in keyboard\n'
+    variant="${variant:+${variant}, }direct Show Apps"
+  fi
+  generated_json="$(mktemp "${TMPDIR:-/tmp}/karabiner-local.XXXXXXXX")"
+  trap 'rm -f -- "${generated_json}"' EXIT
+  python3 -I -B -S - "${source_json}" "${receiver}" "${rule_json}" >"${generated_json}" <<'PY'
 import json
 from pathlib import Path
 import re
@@ -279,19 +301,66 @@ def reject_constant(_):
     raise ValueError("invalid JSON number")
 
 
-try:
-    raw = Path(sys.argv[1]).read_bytes().decode("utf-8")
-    config = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+def parse(raw):
+    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+
+
+def disable_fallback(config, raw):
     key = "enable_cgeventtap_fallback"
     if type(config["global"][key]) is not bool:
         raise ValueError("expected a boolean")
     config["global"][key] = False
     # Preserve whitespace and line endings. Reject ambiguous or misplaced matches.
     output, count = re.subn(r'("enable_cgeventtap_fallback"\s*:\s*)(?:true|false)', r'\1false', raw)
-    if count != 1 or json.loads(output) != config:
+    if count != 1 or parse(output) != config:
         raise ValueError("cannot safely isolate the global setting")
-except (KeyError, TypeError, ValueError) as error:
-    sys.exit(f"Invalid Karabiner receiver configuration: {error}")
+    return output
+
+
+def prepend_show_apps(config, raw, rule):
+    profiles = config["profiles"]
+    if not isinstance(profiles, list) or len(profiles) != 1 or profiles[0]["selected"] is not True:
+        raise ValueError("expected one selected Karabiner profile")
+    rules = profiles[0]["complex_modifications"]["rules"]
+    if not isinstance(rules, list) or not all(isinstance(item, dict) for item in rules):
+        raise ValueError("expected a rules array")
+    if (not isinstance(rule["description"], str) or not rule["description"]
+            or not isinstance(rule["manipulators"], list) or not rule["manipulators"]
+            or not all(isinstance(item, dict) and item.get("type") == "basic"
+                       and item.get("from") and item.get("conditions") and item.get("to")
+                       for item in rule["manipulators"])):
+        raise ValueError("invalid Show Apps rule")
+    if any(item.get("description") == rule["description"] for item in rules):
+        raise ValueError("Show Apps rule already present in shared configuration")
+
+    # Keep all original bytes around the insertion, including existing rule formatting.
+    slots = list(re.finditer(r'"rules"\s*:\s*\[\s*', raw))
+    if len(slots) != 1:
+        raise ValueError("cannot safely isolate the rules array")
+    slot = slots[0]
+    newline = "\r\n" if "\r\n" in raw else "\n"
+    indent = re.match(r"[ \t]*", raw[raw.rfind("\n", 0, slot.start()) + 1:]).group()
+    addition = json.dumps(rule, indent=2).replace("\n", newline + indent)
+    if rules:
+        addition += ", "
+    output = raw[:slot.end()] + addition + raw[slot.end():]
+    rules.insert(0, rule)
+    if parse(output) != config:
+        raise ValueError("unexpected change outside selected profile rules")
+    return output
+
+
+try:
+    source, receiver, rule_path = sys.argv[1:]
+    output = Path(source).read_bytes().decode("utf-8")
+    config = parse(output)
+    if receiver == "1":
+        output = disable_fallback(config, output)
+    if rule_path:
+        output = prepend_show_apps(config, output, parse(Path(rule_path).read_bytes()))
+except (KeyError, TypeError, ValueError, OSError) as error:
+    kind = "Show Apps" if rule_path else "receiver"
+    sys.exit(f"Invalid Karabiner {kind} configuration: {error}")
 sys.stdout.buffer.write(output.encode("utf-8"))
 PY
 fi
@@ -302,7 +371,7 @@ fi
 while IFS= read -r -d '' item; do
   relative="${item#home/}"
   case "${relative}" in
-    */.gitignore|*/README.txt) continue ;;
+    */.gitignore|*/README.txt|.codex/keybindings.json) continue ;;
     .config/karabiner/karabiner.json)
       copy_karabiner_json "${script_dir}/${item}" "${target_home}/${relative}" "${relative}"
       continue

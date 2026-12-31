@@ -8,6 +8,11 @@ import tempfile
 import unittest
 
 
+PROJECT = Path(__file__).resolve().parents[1]
+DIRECT = "--direct-show-apps"
+RECEIVER = "--universal-control-receiver"
+
+
 class InstallTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="dotfiles-test-")
@@ -18,7 +23,7 @@ class InstallTests(unittest.TestCase):
         self.backup = self.root / "backups"
         self.repo.mkdir()
         self.home.mkdir()
-        shutil.copyfile(Path(__file__).resolve().parents[1] / "install", self.repo / "install")
+        shutil.copyfile(PROJECT / "install", self.repo / "install")
         for relative in [".config/tool/config", ".vim/config", ".vimrc"]:
             path = self.repo / "home" / relative
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -30,7 +35,8 @@ class InstallTests(unittest.TestCase):
     def run_install(self, mode="--apply", *options, expected=0):
         result = subprocess.run(
             ["bash", str(self.repo / "install"), mode, *options, "--home", str(self.home),
-             "--backup-dir", str(self.backup)], capture_output=True, text=True)
+             "--backup-dir", str(self.backup)], capture_output=True, text=True,
+            env={**os.environ, "HOME": str(self.home)})
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
 
@@ -109,6 +115,109 @@ class InstallTests(unittest.TestCase):
         source.write_text('{"profiles": []}\n')
         subprocess.run(["git", "-C", str(self.repo), "add", "home/" + relative], check=True)
         return source, self.home / relative
+
+    def add_show_apps_rule(self):
+        path = self.repo / "macos/show-apps.json"
+        path.parent.mkdir()
+        shutil.copyfile(PROJECT / "macos/show-apps.json", path)
+        subprocess.run(["git", "-C", str(self.repo), "add", "macos/show-apps.json"], check=True)
+        return path
+
+    def test_show_apps_is_limited_to_builtin_keyboard_and_kitty_control_remap(self):
+        rule = json.loads((PROJECT / "macos/show-apps.json").read_bytes())
+        direct, kitty = rule["manipulators"]
+        builtin = {"type": "device_if", "identifiers": [{"is_built_in_keyboard": True}]}
+        self.assertEqual(direct["conditions"], [builtin])
+        self.assertEqual(kitty["conditions"], [
+            builtin, {"type": "frontmost_application_if",
+                      "bundle_identifiers": [r"^net\.kovidgoyal\.kitty$"]}])
+        for item, modifier in [(direct, "command"), (kitty, "left_control")]:
+            self.assertEqual(item["from"], {
+                "key_code": "o", "modifiers": {"mandatory": [modifier, "option"],
+                                              "optional": ["caps_lock"]}})
+            self.assertEqual(item["to"], [{"software_function": {
+                "open_application": {"bundle_identifier": "com.apple.apps.launcher"}},
+                "repeat": False}])
+
+    def test_direct_show_apps_receiver_preview_apply_check_and_rollback(self):
+        source, dest = self.add_karabiner_config()
+        rule = json.loads(self.add_show_apps_rule().read_bytes())
+        original = (b'{\n  "global" : { "enable_cgeventtap_fallback" : true },\n'
+                    b'  "profiles" : [ {\n    "complex_modifications" : {\n'
+                    b'      "rules" : [ { "description" : "existing" } ]\n'
+                    b'    },\n    "selected" : true\n  } ]\n}')
+        source.write_bytes(original)
+        receiver = original.replace(b'fallback" : true', b'fallback" : false')
+        slot = b'"rules" : [ '
+        addition = json.dumps(rule, indent=2).replace("\n", "\n      ").encode()
+        combined = receiver.replace(slot, slot + addition + b", ", 1)
+        flags = ("--karabiner-only", DIRECT, RECEIVER)
+        preview = self.run_install("--dry-run", *flags)
+        self.assertIn("direct Show Apps", preview.stdout)
+        self.run_install("--check", *flags, expected=1)
+        self.assertEqual(list(self.home.iterdir()), [])
+        self.assertFalse(self.backup.exists())
+        self.run_install("--apply", *flags)
+        self.run_install("--check", *reversed(flags))
+        self.run_install("--apply", *flags)
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(dest.read_bytes(), combined)
+        self.assertFalse(dest.is_symlink())
+        self.assertFalse((self.home / ".vimrc").exists())
+        self.run_install("--check", "--karabiner-only", RECEIVER, expected=1)
+        self.run_install("--apply", "--karabiner-only", RECEIVER)
+        self.assertEqual((self.backup / dest.relative_to(self.home)).read_bytes(), combined)
+        self.assertEqual(dest.read_bytes(), receiver)
+        self.assertEqual(source.read_bytes(), original)
+
+    def test_full_direct_show_apps_preserves_settings_and_skips_codex_bindings(self):
+        source, dest = self.add_karabiner_config()
+        rule = json.loads(self.add_show_apps_rule().read_bytes())
+        keys = self.repo / "home/.codex/keybindings.json"
+        keys.parent.mkdir()
+        keys.write_text("[]")
+        subprocess.run(["git", "-C", str(self.repo), "add", "-f", "home/.codex"], check=True)
+        local = self.home / ".codex/keybindings.json"
+        local.parent.mkdir()
+        local.write_text("local only")
+        original = (b'{"global":{"enable_cgeventtap_fallback":true},\r\n'
+                    b'"profiles":[{"selected":true,"complex_modifications":{"rules":[]}}]}')
+        source.write_bytes(original)
+        self.run_install("--apply", DIRECT)
+        self.run_install("--check", DIRECT)
+        expected = json.loads(original)
+        expected["profiles"][0]["complex_modifications"]["rules"].append(rule)
+        self.assertEqual(json.loads(dest.read_bytes()), expected)
+        self.assertNotIn(b"\n", dest.read_bytes().replace(b"\r\n", b""))
+        self.assertTrue((self.home / ".vimrc").is_symlink())
+        self.assertEqual(local.read_text(), "local only")
+        self.assertFalse(self.backup.exists())
+        self.run_install("--apply", "--karabiner-only")
+        self.assertEqual(dest.read_bytes(), original)
+
+    def test_direct_show_apps_rejects_ambiguous_or_invalid_input_before_install(self):
+        source, dest = self.add_karabiner_config()
+        profile = {"selected": True, "complex_modifications": {"rules": []}}
+        source.write_text(json.dumps({"profiles": [profile]}))
+        self.run_install("--apply", DIRECT, expected=1)  # Missing rule.
+        path = self.add_show_apps_rule()
+        rule = path.read_bytes()
+        for bad in (b"{", b"[]", b'{"description":"broken","manipulators":[]}',
+                    b'{"description":"broken","manipulators":[{}]}'):
+            path.write_bytes(bad)
+            self.run_install("--apply", DIRECT, expected=1)
+        path.write_bytes(rule)
+        for profiles in ([], [profile, profile], [dict(profile, selected=False)],
+                         [dict(profile, selected=1)], [{"selected": True}],
+                         [dict(profile, extra={"rules": []})],
+                         [dict(profile, complex_modifications={"rules": {}})],
+                         [dict(profile, complex_modifications={"rules": [json.loads(rule)]})]):
+            source.write_text(json.dumps({"profiles": profiles}))
+            with self.subTest(profiles=profiles):
+                self.run_install("--apply", DIRECT, expected=1)
+        self.assertFalse(dest.exists())
+        self.assertEqual(list(self.home.iterdir()), [])
+        self.assertFalse(self.backup.exists())
 
     def test_karabiner_link_is_replaced_with_local_copy(self):
         source, dest = self.add_karabiner_config()

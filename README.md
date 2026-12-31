@@ -5,8 +5,9 @@ Personal dotfiles and config files imported from the old Dropbox-backed setup in
 ## Layout
 
 - `home/` mirrors the paths of managed files under `$HOME`.
-- [`macos/`](macos/README.md) stores portable keyboard and UI preferences
-  for separate application; the dotfile installer does not apply them.
+- [Portable keyboard and UI preferences](macos/README.md) in `macos/ui.json`
+  are applied separately. The installer reads `macos/show-apps.json` only
+  with `--direct-show-apps`.
 - `install` links individual tracked files into that layout. Existing directories
   and directory symlinks remain in place, preserving private files and app state.
 - Karabiner's `~/.config/karabiner/karabiner.json` is an intentional regular copy.
@@ -52,7 +53,7 @@ files before installing them. Untracked files are never installed.
 
 After changing Karabiner through its settings or Goku, review the live JSON
 and merge shared edits into `home/.config/karabiner/karabiner.json` before
-applying the installer again. Leave any receiver override out of that file.
+applying the installer again. Leave local overrides out of that file.
 Repository changes are copied to the live JSON by `--apply`.
 This avoids granting broader file access to Karabiner. See the
 [Karabiner configuration-location documentation](https://karabiner-elements.pqrs.org/docs/manual/misc/configuration-file-path/).
@@ -86,8 +87,30 @@ and checks on the receiver, including full runs without `--karabiner-only`.
 If you regenerate the JSON with Goku, reapply the receiver setting. Never
 copy the receiver's `false` value back into the shared configuration.
 
-To revert to the shared setting, run `./install --karabiner-only --apply`
-and then `./install --karabiner-only --check`. Changes use the usual backups.
+To revert the receiver setting, omit `--universal-control-receiver` on the next
+apply and check. Keep any other desired flags. Changes use the usual backups.
+
+### Direct Show Apps shortcut
+
+`--direct-show-apps` uses Python 3 to prepend [a rule](macos/show-apps.json)
+to the local copy's single selected profile. On the built-in keyboard, ⌥⌘O
+opens Show Apps directly. In Kitty, left Control–Option–O also opens it to
+account for the Command remap. External keyboards keep their existing behavior.
+
+For the shortcut alone, omit `--universal-control-receiver` from these commands.
+
+```sh
+./install --karabiner-only --universal-control-receiver --direct-show-apps --dry-run
+./install --karabiner-only --universal-control-receiver --direct-show-apps --apply
+./install --karabiner-only --universal-control-receiver --direct-show-apps --check
+```
+
+Keep the desired flags on future installs and checks, including after running
+Goku. To remove only the shortcut, repeat the commands without
+`--direct-show-apps`. Omit both overrides to restore the shared copy.
+
+If ChatGPT takes ⌥⌘O, you can clear **New standalone chat** in its keyboard
+shortcut settings. Codex `keybindings.json` stays local.
 
 ## Reconciliation, October 2026
 
