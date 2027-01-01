@@ -8,6 +8,8 @@ Personal dotfiles and config files imported from the old Dropbox-backed setup in
 - [Portable keyboard and UI preferences](macos/README.md) in `macos/ui.json`
   are applied separately. The installer reads `macos/show-apps.json` only
   with `--direct-show-apps`.
+- [Optional direct Option-Tab in Contexts](macos/README.md#direct-option-tab-in-contexts)
+  supports keyboards that bypass Karabiner. The installer leaves Contexts alone.
 - `install` links individual tracked files into that layout. Existing directories
   and directory symlinks remain in place, preserving private files and app state.
 - Karabiner's `~/.config/karabiner/karabiner.json` is an intentional regular copy.
